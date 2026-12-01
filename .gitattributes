@@ -1,2 +1,15 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# 统一换行：仓库里存 LF，工作区按平台
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.md  text eol=lf
+*.java text eol=lf
+*.xml  text eol=lf
+
+# 二进制
+*.png binary
+*.webp binary
+*.jpg binary
+*.mp3 binary
+*.so binary
+*.apk binary
+*.keystore binary

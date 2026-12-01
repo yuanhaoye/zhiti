@@ -1,0 +1,26 @@
+# NOTICE
+
+智体（Zhiti）以 Apache License 2.0 发布，**但下列内容不在该授权范围内**。
+
+## 内置背景音乐（不属于 Apache-2.0）
+
+`android/app/src/main/assets/bgm/` 下的 8 首曲子由作者使用海绵音乐平台的 AI 生成功能制作，
+仅随本仓库作为**个人非商业演示**提供。
+
+- 这些音频文件**不适用** Apache License 2.0，你不得将其用于商业用途；
+- 如果你 fork 本仓库并分发（尤其是商业化），请**自行删除或替换**这些文件；
+- 由此产生的授权问题由分发者自行承担。
+
+详见 [android/app/src/main/assets/bgm/README.md](android/app/src/main/assets/bgm/README.md)。
+
+## 第三方组件
+
+- **sherpa-onnx**（https://github.com/k2-fsa/sherpa-onnx），Apache License 2.0。
+  本项目**不再内置**其原生库 `libsherpa-onnx-jni.so`；若你自行放入并分发，请保留其授权声明。
+- **libc++_shared.so**（Android NDK 运行时），Apache License 2.0 with LLVM exception。同上，不再内置。
+
+## 第三方服务与商标
+
+- 本项目可选择连接 DeepSeek 账号或其 API，也可连接任何 OpenAI 兼容接口。
+  这些服务由各自提供方运营，与本项目**无隶属或官方关系**，受其自身条款与隐私政策约束。
+- "DeepSeek" 等名称与商标归其各自所有者。本项目仅作事实性描述，**不声称任何官方身份**。

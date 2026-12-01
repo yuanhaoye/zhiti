@@ -1,0 +1,1 @@
+把 libsherpa-onnx-jni.so 与 libc++_shared.so 放进这个目录即可获得语音朗读；不放入时 App 会提示「没有内置语音运行时」。

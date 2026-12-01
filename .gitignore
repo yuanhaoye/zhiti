@@ -1,0 +1,31 @@
+# 构建产物
+build/
+dist/
+*.apk
+*.aab
+*.idsig
+
+# 本地工具链与 IDE
+.toolchain/
+.idea/
+*.iml
+local.properties
+.gradle/
+gradle.properties
+
+# 签名文件（务必不要提交）
+*.keystore
+*.jks
+keystore.properties
+
+# 运行时数据
+files/
+*.log
+
+# 隐私与本地脚本
+.env
+.env.local
+
+# 系统
+.DS_Store
+Thumbs.db
