@@ -29,6 +29,8 @@ final class Side {
         /** 最近一次被提及时的用户回合数；0 表示旧数据，先给一轮宽限。 */
         int lastMentionTurn;
         boolean archived;
+        /** 常驻：永不归档，永远占一个注入位（长按菜单里设）。 */
+        boolean pinned;
     }
 
     final List<Member> members = new ArrayList<>();
@@ -99,8 +101,48 @@ final class Side {
             return "";
         }
         out.append("这些角色已经存在，必须在后续对话里记住：不要改名、不要遗忘、不要和主角混成同一个人。");
-        out.append("他们只在合适的时候出场；不要主动替玩家说话。");
+        out.append("需要的时候可以由他们开口：单独一行以「【名字】」开头写他/她说了什么，")
+                .append("后面接台词或动作；不需要就别硬塞，大多数轮次只有主角在说话。");
+        out.append("主角说话不加任何前缀；不要主动替玩家说话。");
         return out.toString();
+    }
+
+    /** 这一局里可以「用名字开口」的人：活跃副角色的名字与曾用名。 */
+    static java.util.Set<String> names(Store.Conversation conversation) {
+        java.util.Set<String> set = new java.util.LinkedHashSet<>();
+        Side side = of(conversation);
+        if (side == null) {
+            return set;
+        }
+        side.refresh(conversation);
+        for (Member member : side.activeByRecent()) {
+            if (member.name != null && !member.name.trim().isEmpty()) {
+                set.add(member.name.trim());
+            }
+            for (String alias : member.aliases) {
+                if (alias != null && alias.trim().length() >= 2) {
+                    set.add(alias.trim());
+                }
+            }
+        }
+        return set;
+    }
+
+    /** 长按菜单：设/取消常驻。常驻的永不归档，且排在最前面。 */
+    static void setPinned(String convId, Member member, boolean pinned) {
+        if (convId == null || member == null) {
+            return;
+        }
+        Side side = CACHE.get(convId);
+        if (side == null) {
+            side = read(convId);
+            CACHE.put(convId, side);
+        }
+        member.pinned = pinned;
+        if (pinned) {
+            member.archived = false;
+        }
+        side.save(convId);
     }
 
     // ---------------------------------------------------------------- 归纳：名字归一化
@@ -454,7 +496,7 @@ final class Side {
                 member.lastMentionTurn = latest;
                 changed = true;
             }
-            if (turns - member.lastMentionTurn >= 30) {
+            if (turns - member.lastMentionTurn >= 30 && !member.pinned) {
                 member.archived = true;
                 changed = true;
             }
@@ -520,7 +562,13 @@ final class Side {
                 active.add(member);
             }
         }
-        active.sort((a, b) -> Integer.compare(b.lastMentionTurn, a.lastMentionTurn));
+        // 常驻的排最前：1200 字截断时它们永远进得去
+        active.sort((a, b) -> {
+            if (a.pinned != b.pinned) {
+                return a.pinned ? -1 : 1;
+            }
+            return Integer.compare(b.lastMentionTurn, a.lastMentionTurn);
+        });
         return active;
     }
 
@@ -561,6 +609,10 @@ final class Side {
                     member.brief = raw.optString("brief", "");
                     member.lastMentionTurn = raw.optInt("lastMentionTurn", 0);
                     member.archived = raw.optBoolean("archived", false);
+                    member.pinned = raw.optBoolean("pinned", false);
+                    if (member.pinned) {
+                        member.archived = false;
+                    }
                     JSONArray aliases = raw.optJSONArray("aliases");
                     if (aliases != null) {
                         for (int k = 0; k < aliases.length(); k++) {
@@ -594,6 +646,7 @@ final class Side {
                 raw.put("brief", member.brief);
                 raw.put("lastMentionTurn", member.lastMentionTurn);
                 raw.put("archived", member.archived);
+                raw.put("pinned", member.pinned);
                 JSONArray aliases = new JSONArray();
                 for (String alias : member.aliases) {
                     aliases.put(alias);

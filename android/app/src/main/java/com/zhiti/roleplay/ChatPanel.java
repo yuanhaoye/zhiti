@@ -960,10 +960,17 @@ final class ChatPanel extends FrameLayout {
         }
         for (int i = 0; i < c.messages.size(); i++) {
             Store.Msg message = c.messages.get(i);
-            bubble(message.role,
-                    message.speaker == null || message.speaker.isEmpty()
-                            ? message.content
-                            : "【" + message.speaker + "】" + message.content, i);
+            // 普通模式的副角色发言：名字单独一行做标签，正文里不再塞「【名字】」
+            boolean sideSpeaker = !c.story && !tale(c) && !bare(c)
+                    && message.speaker != null && !message.speaker.isEmpty();
+            if (sideSpeaker) {
+                bubble(message.role, message.content, i, message.speaker);
+            } else {
+                bubble(message.role,
+                        message.speaker == null || message.speaker.isEmpty()
+                                ? message.content
+                                : "【" + message.speaker + "】" + message.content, i, "");
+            }
         }
         if (c != null && c.story && !c.choices.isEmpty() && !busy) {
             addChoicesBlock(c);
@@ -1379,6 +1386,10 @@ final class ChatPanel extends FrameLayout {
     }
 
     private void bubble(final String role, final String text, final int index) {
+        bubble(role, text, index, null);
+    }
+
+    private void bubble(final String role, final String text, final int index, final String speaker) {
         ensureStage();
         final boolean mine = "user".equals(role);
         final int color = Theme.FG;
@@ -1446,6 +1457,16 @@ final class ChatPanel extends FrameLayout {
             // 她说的每一条下面挂一排小动作：复制 / 念一遍 / 重新生成
             LinearLayout stack = new LinearLayout(host);
             stack.setOrientation(VERTICAL);
+            if (speaker != null && !speaker.isEmpty()) {
+                TextView who = new TextView(host);
+                who.setText(speaker);
+                who.setTextSize(11);
+                who.setTextColor(Theme.SUB);
+                who.setPadding(Theme.dp(host, 4), 0, 0, Theme.dp(host, 3));
+                stack.addView(who, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
             stack.addView(content, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             stack.addView(actions(text, index), new LinearLayout.LayoutParams(
@@ -1456,7 +1477,10 @@ final class ChatPanel extends FrameLayout {
                     Theme.dp(host, 32), Theme.dp(host, 32));
             avatarLp.topMargin = Theme.dp(host, 10);
             avatarLp.rightMargin = Theme.dp(host, 8);
-            if (card() != null) {
+            if (speaker != null && !speaker.isEmpty()) {
+                // 副角色发言：用名字首字的圆，不和主演的立绘混在一起
+                row.addView(sideAvatar(speaker), avatarLp);
+            } else if (card() != null) {
                 // 无角色模式没有头像，别放一个问号占位；点头像看整张立绘
                 row.addView(chatAvatar(card()), avatarLp);
             }
@@ -1559,6 +1583,96 @@ final class ChatPanel extends FrameLayout {
     /** 她一轮里让几个人说话：每段以「【名字】」开头，没有标记的算主演。 */
     private static final java.util.regex.Pattern SPEAK =
             java.util.regex.Pattern.compile("(?m)^【([^】]{1,12})】[ \\t]*");
+
+
+    /**
+     * 普通模式：把一轮回复按「【副角色名字】」拆成几条消息。
+     * 名字只认名单里的（活跃副角色或其曾用名），免得模型随手写个「【老板】」也被当成角色。
+     */
+    private static java.util.List<Store.Msg> splitSideSpeakers(String text, java.util.Set<String> names) {
+        java.util.List<Store.Msg> parts = new ArrayList<Store.Msg>();
+        if (text == null || text.trim().isEmpty() || names == null || names.isEmpty()) {
+            return parts;
+        }
+        String[] lines = text.split("\n");
+        StringBuilder buffer = new StringBuilder();
+        String current = "";
+        for (String line : lines) {
+            String who = "";
+            String rest = line;
+            java.util.regex.Matcher matcher = SPEAK.matcher(line);
+            if (matcher.find() && names.contains(matcher.group(1).trim())) {
+                who = matcher.group(1).trim();
+                rest = line.substring(matcher.end());
+            } else {
+                int colon = line.indexOf('：') >= 0 ? line.indexOf('：') : line.indexOf(':');
+                if (colon > 0 && colon <= 12) {
+                    String head = line.substring(0, colon).trim();
+                    if (names.contains(head)) {
+                        who = head;
+                        rest = line.substring(colon + 1).trim();
+                    }
+                }
+            }
+            if (!who.isEmpty()) {
+                String pending = buffer.toString().trim();
+                if (!pending.isEmpty()) {
+                    parts.add(new Store.Msg("assistant", pending, 0, current));
+                }
+                buffer.setLength(0);
+                current = who;
+                buffer.append(rest);
+            } else {
+                if (buffer.length() > 0) {
+                    buffer.append('\n');
+                }
+                buffer.append(line);
+            }
+        }
+        String pending = buffer.toString().trim();
+        if (!pending.isEmpty()) {
+            parts.add(new Store.Msg("assistant", pending, 0, current));
+        }
+        boolean anyNamed = false;
+        for (Store.Msg part : parts) {
+            if (part.speaker != null && !part.speaker.isEmpty()) {
+                anyNamed = true;
+                break;
+            }
+        }
+        if (!anyNamed) {
+            parts.clear();
+        }
+        return parts;
+    }
+
+    /** 朗读/展示前摘掉「【名字】」：那是给程序看的。 */
+    private static String stripSpeakerMarks(String text) {
+        return text == null ? "" : text.replaceAll("【[^】]{1,12}】", "");
+    }
+
+    /** 主演不需要标注：模型如果给主演也加了「【名字】」，先摘掉再拆。 */
+    private static String stripStarMarks(String text, CharacterCard card) {
+        if (text == null) {
+            return "";
+        }
+        String star = card == null || card.name == null ? "" : card.name.trim();
+        if (star.isEmpty()) {
+            return text;
+        }
+        return text.replaceAll("(?m)^【" + java.util.regex.Pattern.quote(star) + "】[ \\t]*", "");
+    }
+
+    /** 副角色的头像：没有立绘，用名字首字做一个小圆。 */
+    private View sideAvatar(String name) {
+        TextView view = new TextView(host);
+        view.setText(name == null || name.isEmpty() ? "旁" : name.substring(0, 1));
+        view.setTextSize(14);
+        view.setTextColor(Theme.FG);
+        view.setGravity(Gravity.CENTER);
+        view.setBackground(Theme.rounded(host, Theme.bubbleFill(Theme.AI_BUBBLE), 16));
+        return view;
+    }
 
     private static java.util.List<Store.Msg> splitSpeakers(String text, Story story) {
         java.util.List<Store.Msg> parts = new ArrayList<>();
@@ -1933,9 +2047,51 @@ final class ChatPanel extends FrameLayout {
                         }
                     }
                 } else {
-                    Speaker.flush(answer.substring(Math.min(spoken[0], answer.length())));
-                    Store.get().add("assistant", answer, System.currentTimeMillis() - started);
+                    Speaker.flush(stripSpeakerMarks(
+                            answer.substring(Math.min(spoken[0], answer.length()))));
+                    long elapsed = System.currentTimeMillis() - started;
+                    // 普通模式：副角色可以单独开口，按「【名字】」拆成几条落盘
+                    String cleaned = stripStarMarks(answer, card);
+                    java.util.List<Store.Msg> parts = null;
+                    if (!bare(c) && Side.of(c) != null) {
+                        java.util.Set<String> names = Side.names(c);
+                        if (!names.isEmpty()) {
+                            parts = splitSideSpeakers(cleaned, names);
+                        }
+                    }
+                    if (parts != null && !parts.isEmpty()) {
+                        for (int i = 0; i < parts.size(); i++) {
+                            Store.Msg part = parts.get(i);
+                            Store.get().add("assistant", part.content,
+                                    i == parts.size() - 1 ? elapsed : 0, part.speaker);
+                        }
+                    } else {
+                        Store.get().add("assistant", answer, elapsed);
+                    }
                     render();
+                    // 主演没让配角开口时，单独问一次「该不该有人接一句」
+                    boolean named = false;
+                    if (parts != null) {
+                        for (Store.Msg part : parts) {
+                            if (part.speaker != null && !part.speaker.isEmpty()) {
+                                named = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!named) {
+                        SideTalk.maybe(c, answer, msg -> host.runOnUiThread(() -> {
+                            if (msg == null) {
+                                return;
+                            }
+                            Store.Conversation now = Store.get().current();
+                            if (now == null || c.id == null || !c.id.equals(now.id)) {
+                                return;
+                            }
+                            Store.get().add("assistant", msg.content, 0, msg.speaker);
+                            render();
+                        }));
+                    }
                 }
                 Proactive.schedule();
                 MemoryLoop.maybeDistill(c.id,
@@ -2301,7 +2457,7 @@ final class ChatPanel extends FrameLayout {
         String fresh = full.substring(spoken[0], Math.min(end, full.length()));
         spoken[0] = Math.min(end, full.length());
         for (String sentence : Speaker.split(fresh)) {
-            Speaker.say(sentence);
+            Speaker.say(stripSpeakerMarks(sentence));
         }
     }
     private void stopStreaming() {
@@ -2898,9 +3054,20 @@ final class ChatPanel extends FrameLayout {
                 if (answer.isEmpty()) {
                     answer = "（她没有动）";
                 }
-                Speaker.flush(answer.substring(Math.min(spoken[0], answer.length())));
+                Speaker.flush(stripSpeakerMarks(
+                        answer.substring(Math.min(spoken[0], answer.length()))));
                 if (story == null) {
-                    Store.get().add("assistant", answer, 0);
+                    // 普通模式推进一段：副角色也可能接话，同样按名字拆条
+                    java.util.Set<String> names = Side.names(conversation);
+                    java.util.List<Store.Msg> parts = names.isEmpty()
+                            ? null : splitSideSpeakers(stripStarMarks(answer, card), names);
+                    if (parts != null && !parts.isEmpty()) {
+                        for (Store.Msg part : parts) {
+                            Store.get().add("assistant", part.content, 0, part.speaker);
+                        }
+                    } else {
+                        Store.get().add("assistant", answer, 0);
+                    }
                 } else {
                     for (Store.Msg part : splitSpeakers(answer, story)) {
                         Store.get().add("assistant", part.content, 0, part.speaker);

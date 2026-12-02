@@ -95,8 +95,9 @@ final class SidePanel {
             row.setLayoutParams(lp);
 
             TextView title = new TextView(host);
-            title.setText(member.relation == null || member.relation.trim().isEmpty()
-                    ? member.name : member.name + " · " + member.relation);
+            title.setText((member.relation == null || member.relation.trim().isEmpty()
+                    ? member.name : member.name + " · " + member.relation)
+                    + (member.pinned ? " · 常驻" : ""));
             title.setTextSize(15);
             title.setTextColor(member.archived ? Theme.SUB : Theme.FG);
             title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -160,8 +161,9 @@ final class SidePanel {
         }
 
         TextView note = new TextView(host);
-        note.setText("名单由对话自动提取；30 个用户回合未提及会自动归档。"
-                + "点活跃行可修正，长按可合并到另一个副角色或删除。");
+        note.setText("名单由对话自动提取；30 个用户回合未提及会自动归档，"
+                + "长按可设为常驻（永不归档）。"
+                + "点活跃行可修正，长按还能合并到另一个副角色、删除。");
         note.setTextSize(11);
         note.setTextColor(Theme.SUB);
         note.setPadding(0, Theme.dp(host, 8), 0, 0);
@@ -189,6 +191,15 @@ final class SidePanel {
         LinearLayout list = new LinearLayout(host);
         list.setOrientation(LinearLayout.VERTICAL);
         final Sheet[] sheet = new Sheet[1];
+
+        // 常驻：不参与 30 回合归档，永远排在注入名单最前面
+        list.addView(action(host, member.pinned ? "取消常驻" : "设为常驻 · 永不归档", false, () -> {
+            if (sheet[0] != null) {
+                sheet[0].dismiss();
+            }
+            Side.setPinned(conversation.id, member, !member.pinned);
+            show(host, conversation, after);
+        }));
 
         list.addView(action(host, "编辑这一条", false, () -> {
             if (sheet[0] != null) {
