@@ -66,8 +66,41 @@ final class ChatPanel extends FrameLayout {
     private boolean stickBottom = true;
     /** 一帧里只滚一次：流式每来一段都触发滚动会一顿一顿的。 */
     private boolean scrollQueued;
+    /** 程序自己滚的，别当成"用户翻上去了"。 */
+    private boolean selfScroll;
+    /**
+     * 整页重建期间先别跟着滚。
+     *
+     * <p>重建是「先清空、再一条条加回来」，内容高度会从 0 一路涨到满。如果每次变高都贴底，
+     * 看起来就是从顶部一路滚到底——这就是用户说的"跳一下"。所以重建期间静默，
+     * 加完再一次性到位。</p>
+     */
+    private boolean quiet;
     /** 聊天流里那组"选择题"气泡；换轮/点选后要能立刻摘掉。 */
     private android.view.View choicesBlock;
+
+    /**
+     * 最后一次真正发出去的 system，只给 /context 用。
+     *
+     * <p>rp.122 之前 /context 是自己按同一套顺序再拼一份，两边一漂就骗人：
+     * rp.114 那次是漏了 Side，rp.118 那次是多补了角色卡（真实请求里根本没发）。
+     * 现在排障接口直接读这里——「发出去的是什么」只能有一个来源。</p>
+     */
+    private static volatile String sentSystem = "";
+    private static volatile String sentSystemConv = "";
+
+    /** 这个对话最后一次请求用的 system；还没发过（或换了对话）返回 null。 */
+    static String sentSystem(String conversationId) {
+        if (conversationId == null || conversationId.isEmpty()) {
+            return null;
+        }
+        return conversationId.equals(sentSystemConv) ? sentSystem : null;
+    }
+
+    private static void rememberSent(String conversationId, String system) {
+        sentSystemConv = conversationId == null ? "" : conversationId;
+        sentSystem = system == null ? "" : system;
+    }
 
     /** 故事模式：她来讲，可以连发几条。 */
     private static final String TALE = "tale";
@@ -141,11 +174,23 @@ final class ChatPanel extends FrameLayout {
         body.addView(scroller, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         // 贴底才跟：用户翻上去看历史时，新内容不把他拽回来
-        scroller.setOnScrollChangeListener((v, x, y, oldX, oldY) ->
-                stickBottom = !scroller.canScrollVertically(1));
+        scroller.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+            if (!selfScroll) {
+                stickBottom = distanceFromBottom() <= Theme.dp(host, 24);
+            }
+            updateJump();
+        });
         // 键盘收起 / 弹层关闭会让可见区变高，这时内容会整体上跳——在底部就重新贴住
         scroller.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (stickBottom && bottom != oldBottom) {
+                jumpToEnd();
+            }
+        });
+        // 内容一变高就贴底：整页重建、流式变长、图片晚到，都走同一条路。
+        // 只靠 post 不够——post 跑在布局之前，那时拿到的还是旧高度，
+        // 滚到的"底部"其实是上一条的位置（正好停在用户自己那句话上）。
+        bubbles.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (!quiet && bottom != oldBottom && stickBottom) {
                 jumpToEnd();
             }
         });
@@ -244,7 +289,6 @@ final class ChatPanel extends FrameLayout {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         // 输入区高度会变（chip 行、状态条、键盘），跳转按钮跟着它走，别用写死的边距
         composerBar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionJump());
-        scroller.setOnScrollChangeListener((v, sx, sy, osx, osy) -> updateJump());
 
         localStats = new TextView(host);
         localStats.setTextSize(10);
@@ -791,6 +835,16 @@ final class ChatPanel extends FrameLayout {
         c.title = story.title == null || story.title.trim().isEmpty() ? card.name : story.title.trim();
         c.address = story.address == null ? "" : story.address.trim();
         story.save(c.id);
+        // 点单时填的「你的角色」落到这一局名下；删对话会一起删
+        PlayerRole.Data me = new PlayerRole.Data();
+        me.name = story.playerName == null || story.playerName.trim().isEmpty()
+                ? c.address : story.playerName.trim();
+        me.identity = story.playerIdentity == null ? "" : story.playerIdentity;
+        me.brief = story.playerBrief == null ? "" : story.playerBrief;
+        if (!me.empty()) {
+            PlayerRole.save(c.id, me);
+            c.address = me.name;
+        }
         // 这一本的人物归到这一局名下：剧情角色在工坊里单独一组，删对话时一起删
         for (Story.Cast member : story.cast) {
             CharacterCard one = CharacterStore.get(member.cardId);
@@ -803,6 +857,9 @@ final class ChatPanel extends FrameLayout {
             CharacterStore.save(one);
         }
         store.save();
+        if (Backend.local()) {
+            toast("剧情模式只走云端，这一局会用账号或自定义接口");
+        }
         render();
         toast("大纲记下了，先说你此刻在做什么");
     }
@@ -880,6 +937,8 @@ final class ChatPanel extends FrameLayout {
         // 重建前记下位置：用户在看历史就还回原处，在底部才跟到底
         final boolean keepBottom = stickBottom;
         final int keepY = scroller.getScrollY();
+        // 重建期间静默：高度从 0 涨到满，逐帧贴底会看起来像一路往下滚
+        quiet = true;
         bubbles.removeAllViews();
         choicesBlock = null;
         playButtons.clear();
@@ -956,6 +1015,7 @@ final class ChatPanel extends FrameLayout {
         syncPlayIcons();
         if (empty) {
             stickBottom = true;
+            quiet = false;
             return;
         }
         for (int i = 0; i < c.messages.size(); i++) {
@@ -975,9 +1035,12 @@ final class ChatPanel extends FrameLayout {
         if (c != null && c.story && !c.choices.isEmpty() && !busy) {
             addChoicesBlock(c);
         }
+        quiet = false;
         if (keepBottom) {
             stickBottom = true;
-            scrollToEnd();
+            // 现在滚一次（可能还是旧高度），布局真正走完后再补一次——那时高度才是准的
+            jumpToEnd();
+            scroller.post(this::jumpToEnd);
         } else {
             // 翻历史时重建（改卡、开副角色、换主题）不该把人弹回底部
             stickBottom = false;
@@ -1040,7 +1103,26 @@ final class ChatPanel extends FrameLayout {
             return;
         }
         Store.Conversation conversation = current();
-        localStats.setVisibility(View.GONE);
+        boolean local = Backend.local() && (conversation == null || !conversation.story);
+        if (!local) {
+            localStats.setVisibility(View.GONE);
+            return;
+        }
+        localStats.setVisibility(View.VISIBLE);
+        StringBuilder text = new StringBuilder();
+        if (!LocalModel.running()) {
+            text.append("本地模型未运行（设置里点「启动」）");
+        } else {
+            double speed = ChatClient.lastSpeed;
+            long ttft = ChatClient.lastTtftMs;
+            text.append(speed > 0
+                    ? String.format(java.util.Locale.ROOT, "%.1f tok/s", speed) : "-- tok/s");
+            text.append(" · 首字 ").append(ttft > 0
+                    ? String.format(java.util.Locale.ROOT, "%.1fs", ttft / 1000.0) : "--");
+            text.append(" · ctx ").append(LocalModel.ctx());
+        }
+        text.append(" · 可用 ").append(availableMemoryMb() / 1024).append("G");
+        localStats.setText(text.toString());
     }
 
     private long availableMemoryMb() {
@@ -1378,6 +1460,17 @@ final class ChatPanel extends FrameLayout {
     }
 
     /** 聊天里那张 32dp 圆头像：点它看整张立绘，背景模糊压暗。 */
+    /** 副角色的头像：带名字首字的圆。 */
+    private View sideAvatar(String name) {
+        TextView view = new TextView(host);
+        view.setText(name == null || name.isEmpty() ? "旁" : name.substring(0, 1));
+        view.setTextSize(14);
+        view.setTextColor(Theme.FG);
+        view.setGravity(Gravity.CENTER);
+        view.setBackground(Theme.rounded(host, Theme.bubbleFill(Theme.AI_BUBBLE), 16));
+        return view;
+    }
+
     private View chatAvatar(final CharacterCard card) {
         View avatar = CharacterEditor.avatar(host, card, 32);
         avatar.setContentDescription("查看立绘");
@@ -1386,9 +1479,10 @@ final class ChatPanel extends FrameLayout {
     }
 
     private void bubble(final String role, final String text, final int index) {
-        bubble(role, text, index, null);
+        bubble(role, text, index, "");
     }
 
+    /** speaker 非空时在气泡上方补一行名字（普通模式的副角色发言用）。 */
     private void bubble(final String role, final String text, final int index, final String speaker) {
         ensureStage();
         final boolean mine = "user".equals(role);
@@ -1584,96 +1678,6 @@ final class ChatPanel extends FrameLayout {
     private static final java.util.regex.Pattern SPEAK =
             java.util.regex.Pattern.compile("(?m)^【([^】]{1,12})】[ \\t]*");
 
-
-    /**
-     * 普通模式：把一轮回复按「【副角色名字】」拆成几条消息。
-     * 名字只认名单里的（活跃副角色或其曾用名），免得模型随手写个「【老板】」也被当成角色。
-     */
-    private static java.util.List<Store.Msg> splitSideSpeakers(String text, java.util.Set<String> names) {
-        java.util.List<Store.Msg> parts = new ArrayList<Store.Msg>();
-        if (text == null || text.trim().isEmpty() || names == null || names.isEmpty()) {
-            return parts;
-        }
-        String[] lines = text.split("\n");
-        StringBuilder buffer = new StringBuilder();
-        String current = "";
-        for (String line : lines) {
-            String who = "";
-            String rest = line;
-            java.util.regex.Matcher matcher = SPEAK.matcher(line);
-            if (matcher.find() && names.contains(matcher.group(1).trim())) {
-                who = matcher.group(1).trim();
-                rest = line.substring(matcher.end());
-            } else {
-                int colon = line.indexOf('：') >= 0 ? line.indexOf('：') : line.indexOf(':');
-                if (colon > 0 && colon <= 12) {
-                    String head = line.substring(0, colon).trim();
-                    if (names.contains(head)) {
-                        who = head;
-                        rest = line.substring(colon + 1).trim();
-                    }
-                }
-            }
-            if (!who.isEmpty()) {
-                String pending = buffer.toString().trim();
-                if (!pending.isEmpty()) {
-                    parts.add(new Store.Msg("assistant", pending, 0, current));
-                }
-                buffer.setLength(0);
-                current = who;
-                buffer.append(rest);
-            } else {
-                if (buffer.length() > 0) {
-                    buffer.append('\n');
-                }
-                buffer.append(line);
-            }
-        }
-        String pending = buffer.toString().trim();
-        if (!pending.isEmpty()) {
-            parts.add(new Store.Msg("assistant", pending, 0, current));
-        }
-        boolean anyNamed = false;
-        for (Store.Msg part : parts) {
-            if (part.speaker != null && !part.speaker.isEmpty()) {
-                anyNamed = true;
-                break;
-            }
-        }
-        if (!anyNamed) {
-            parts.clear();
-        }
-        return parts;
-    }
-
-    /** 朗读/展示前摘掉「【名字】」：那是给程序看的。 */
-    private static String stripSpeakerMarks(String text) {
-        return text == null ? "" : text.replaceAll("【[^】]{1,12}】", "");
-    }
-
-    /** 主演不需要标注：模型如果给主演也加了「【名字】」，先摘掉再拆。 */
-    private static String stripStarMarks(String text, CharacterCard card) {
-        if (text == null) {
-            return "";
-        }
-        String star = card == null || card.name == null ? "" : card.name.trim();
-        if (star.isEmpty()) {
-            return text;
-        }
-        return text.replaceAll("(?m)^【" + java.util.regex.Pattern.quote(star) + "】[ \\t]*", "");
-    }
-
-    /** 副角色的头像：没有立绘，用名字首字做一个小圆。 */
-    private View sideAvatar(String name) {
-        TextView view = new TextView(host);
-        view.setText(name == null || name.isEmpty() ? "旁" : name.substring(0, 1));
-        view.setTextSize(14);
-        view.setTextColor(Theme.FG);
-        view.setGravity(Gravity.CENTER);
-        view.setBackground(Theme.rounded(host, Theme.bubbleFill(Theme.AI_BUBBLE), 16));
-        return view;
-    }
-
     private static java.util.List<Store.Msg> splitSpeakers(String text, Story story) {
         java.util.List<Store.Msg> parts = new ArrayList<>();
         java.util.regex.Matcher matcher = SPEAK.matcher(text);
@@ -1736,6 +1740,70 @@ final class ChatPanel extends FrameLayout {
         return parts;
     }
 
+    /**
+     * 普通模式的多人对白：把「【名字】……」切成几条，每段记住是谁说的。
+     *
+     * <p>只在名字确实在副角色名单里时才切——模型偶尔会用【】写别的东西，
+     * 那不该被当成换人。整段没有名单里的名字时退回一条。</p>
+     */
+    private static java.util.List<Store.Msg> splitSideSpeakers(String text, java.util.Set<String> names) {
+        java.util.List<Store.Msg> parts = new ArrayList<Store.Msg>();
+        if (text == null || text.trim().isEmpty() || names == null || names.isEmpty()) {
+            return parts;
+        }
+        String[] lines = text.split("\n");
+        StringBuilder buffer = new StringBuilder();
+        String current = "";
+        for (String line : lines) {
+            String who = "";
+            String rest = line;
+            java.util.regex.Matcher matcher = SPEAK.matcher(line);
+            if (matcher.find() && names.contains(matcher.group(1).trim())) {
+                who = matcher.group(1).trim();
+                rest = line.substring(matcher.end());
+            } else {
+                int colon = line.indexOf('：') >= 0 ? line.indexOf('：') : line.indexOf(':');
+                if (colon > 0 && colon <= 12) {
+                    String head = line.substring(0, colon).trim();
+                    if (names.contains(head)) {
+                        who = head;
+                        rest = line.substring(colon + 1).trim();
+                    }
+                }
+            }
+            if (!who.isEmpty()) {
+                String pending = buffer.toString().trim();
+                if (!pending.isEmpty()) {
+                    parts.add(new Store.Msg("assistant", pending, 0, current));
+                }
+                buffer.setLength(0);
+                current = who;
+                buffer.append(rest);
+            } else {
+                if (buffer.length() > 0) {
+                    buffer.append('\n');
+                }
+                buffer.append(line);
+            }
+        }
+        String pending = buffer.toString().trim();
+        if (!pending.isEmpty()) {
+            parts.add(new Store.Msg("assistant", pending, 0, current));
+        }
+        boolean anyNamed = false;
+        for (Store.Msg part : parts) {
+            if (part.speaker != null && !part.speaker.isEmpty()) {
+                anyNamed = true;
+                break;
+            }
+        }
+        if (!anyNamed) {
+            parts.clear();
+            parts.add(new Store.Msg("assistant", text.trim(), 0, ""));
+        }
+        return parts;
+    }
+
     private static boolean isCastName(Story story, String name) {
         if (story == null || story.cast == null || name == null) {
             return false;
@@ -1769,6 +1837,12 @@ final class ChatPanel extends FrameLayout {
                 || text.startsWith("<style") || text.startsWith("<p>") || text.startsWith("<html");
     }
 
+    /** 离底部的距离（px）。用容差判断"算不算在底部"，程序自己滚一下不会被当成用户翻走了。 */
+    private int distanceFromBottom() {
+        int visible = scroller.getHeight() - scroller.getPaddingTop() - scroller.getPaddingBottom();
+        return Math.max(0, bubbles.getHeight() - scroller.getScrollY() - visible);
+    }
+
     /** 一帧最多滚一次；用户不在底部时干脆不滚。 */
     private void scrollToEnd() {
         if (!stickBottom) {
@@ -1793,9 +1867,20 @@ final class ChatPanel extends FrameLayout {
         scrollToEnd();
     }
 
-    /** 立刻贴到底部，不排队。 */
+    /**
+     * 立刻贴到底部。
+     *
+     * <p>这里只负责"现在滚一下"，<b>不代表一定滚到位</b>：内容刚重建、还没走完布局时，
+     * 拿到的是旧高度，滚到的"底部"其实是重建前的位置——正好停在用户自己那句话上。
+     * 真正的兜底在 {@code bubbles} 的布局监听里：布局一变高、且我们还想贴底，就再滚一次。</p>
+     */
     private void jumpToEnd() {
-        scroller.fullScroll(View.FOCUS_DOWN);
+        selfScroll = true;
+        try {
+            scroller.fullScroll(View.FOCUS_DOWN);
+        } finally {
+            selfScroll = false;
+        }
         scroller.post(this::updateJump);
     }
 
@@ -1915,7 +2000,7 @@ final class ChatPanel extends FrameLayout {
         beginLive();
         List<Store.Msg> wire = new ArrayList<>();
         // Local 4B prefills at ~25 tok/s, so a long window costs more than it is worth.
-        int window = 24;
+        int window = Backend.local() ? 8 : 24;
         int from = Math.max(0, c.messages.size() - window);
         for (int i = from; i < c.messages.size(); i++) {
             Store.Msg message = c.messages.get(i);
@@ -1947,7 +2032,8 @@ final class ChatPanel extends FrameLayout {
         String system = bare(c) ? ""
                 : (story == null ? "" : story.block())
                 + (script != null ? script.block(card) : "")
-                + (card == null ? "" : CardPrompt.of(card, PlayerRole.callName(c), !(c.story || tale), story != null))
+                + (card == null ? "" : CardPrompt.of(card, PlayerRole.callName(c),
+                        !(c.story || tale), story != null))
                 + PlayerRole.block(c)
                 + (c.story ? "" : Lore.of(c).block())
                 + (tale ? "" : Stats.of(c).block()) + MemoryLoop.block(c)
@@ -1968,10 +2054,10 @@ final class ChatPanel extends FrameLayout {
             system = system + "\n" + extra;
         }
         system = system + "\n对话和场景描述的总字数控制在500字以内；CSS/HTML 等代码不计入这个限制，必须完整输出，不要截断。";
-        system = system + "\n对话和场景描述的总字数控制在500字以内；CSS/HTML 等代码不计入这个限制，必须完整输出，不要截断。";
         int budget = story != null ? 2000 : (tale ? 1100 : (card == null ? 800 : 220));
         // 剧情/故事模式只走云端：本地模型撑不起导演和长篇
         ChatClient out = (story != null || tale) ? cloudClient : client;
+        rememberSent(c.id, system);
         out.send(wire, system, budget, new ChatClient.Stream() {
             @Override
             public void onDelta(String value) {
@@ -2007,6 +2093,7 @@ final class ChatPanel extends FrameLayout {
                     answer = "（她没有说话）";
                 }
                 if (story != null) {
+                    // 剧情模式：把末尾的「[[选项]]…」剥出来，正文照常显示
                     Choices picked = Choices.parse(answer);
                     answer = picked.text;
                     c.choices.clear();
@@ -2460,6 +2547,23 @@ final class ChatPanel extends FrameLayout {
             Speaker.say(stripSpeakerMarks(sentence));
         }
     }
+
+    /** 朗读时不要把「【名字】」念出来（普通模式的副角色发言会带这层标签）。 */
+    private static String stripSpeakerMarks(String text) {
+        return text == null ? "" : text.replaceAll("【[^】]{1,12}】", "");
+    }
+
+    /** 主演不需要标注：模型如果给主演也加了「【名字】」，先摘掉再拆。 */
+    private static String stripStarMarks(String text, CharacterCard card) {
+        if (text == null) {
+            return "";
+        }
+        String star = card == null || card.name == null ? "" : card.name.trim();
+        if (star.isEmpty()) {
+            return text;
+        }
+        return text.replaceAll("(?m)^【" + java.util.regex.Pattern.quote(star) + "】[ \\t]*", "");
+    }
     private void stopStreaming() {
         if (!busy) {
             return;
@@ -2663,6 +2767,7 @@ final class ChatPanel extends FrameLayout {
 
     // ---------------------------------------------------------------- chips
 
+    /** The row of chips above the composer: world, background, card, memory, cover, push. */
     /** 选择题：小气泡挂在聊天流最后（AI 气泡下方），不跟固定 chips 抢地盘。 */
     private void addChoicesBlock(final Store.Conversation c) {
         LinearLayout wrap = new LinearLayout(host);
@@ -2686,6 +2791,7 @@ final class ChatPanel extends FrameLayout {
             pick.setTextSize(13);
             pick.setTextColor(Theme.PRIMARY);
             pick.setMaxWidth(maxWidth);
+            // 小一号的气泡：和 AI 气泡同一个底色，内边距更小、圆角更小
             pick.setBackground(Theme.rounded(host, Theme.bubbleFill(Theme.AI_BUBBLE), 14));
             int padH = Theme.dp(host, 12);
             int padV = Theme.dp(host, 8);
@@ -2703,8 +2809,8 @@ final class ChatPanel extends FrameLayout {
         choicesBlock = wrap;
         bubbles.addView(wrap);
     }
-    /** The row of chips above the composer: world, background, card, memory, cover, push. */
-    private void sendChoice(String text) {
+
+    /** 点一个选项 = 把这句当成你说的话发出去 */    private void sendChoice(String text) {
         if (text == null || text.trim().isEmpty() || busy) {
             return;
         }
@@ -3019,7 +3125,8 @@ final class ChatPanel extends FrameLayout {
         final Story story = conversation.story ? Story.of(conversation) : null;
         String system = bare(conversation) ? ""
                 : (story == null ? "" : story.block())
-                + CardPrompt.of(card, PlayerRole.callName(conversation), !(conversation.story || tale(conversation)), conversation.story)
+                + (card == null ? "" : CardPrompt.of(card, PlayerRole.callName(conversation),
+                        !(conversation.story || tale(conversation)), story != null))
                 + PlayerRole.block(conversation)
                 + (conversation.story ? "" : Lore.of(conversation).block())
                 + Stats.of(conversation).block() + MemoryLoop.block(conversation)
@@ -3031,7 +3138,9 @@ final class ChatPanel extends FrameLayout {
         if (extra != null) {
             system = system + "\n" + extra;
         }
+        system = system + "\n对话和场景描述的总字数控制在500字以内；CSS/HTML 等代码不计入这个限制，必须完整输出，不要截断。";
         ChatClient out = story == null ? client : cloudClient;
+        rememberSent(conversation.id, system);
         out.send(wire, system, 220, new ChatClient.Stream() {
             @Override
             public void onDelta(String value) {

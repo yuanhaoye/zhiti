@@ -77,7 +77,7 @@ final class Sheet extends Dialog {
             return this;
         }
 
-        /** 关闭后回调。 */
+        /** 关闭后回调：先让 UiProbe 注销，再跑业务回调，别覆盖 setOnDismissListener。 */
         Builder onDismiss(Runnable action) {
             this.onDismiss = action;
             return this;
@@ -173,11 +173,17 @@ final class Sheet extends Dialog {
                 window.setAttributes(lp);
             }
             sheet.show();
-            sheet.setOnDismissListener(dialog -> {
-                if (onDismiss != null) {
-                    onDismiss.run();
-                }
-            });
+            // 让调试桥能看见这个弹窗里的字（/dump 与 /tap）
+            if (sheet.getWindow() != null) {
+                final android.view.View root = sheet.getWindow().getDecorView();
+                UiProbe.register(root);
+                sheet.setOnDismissListener(dialog -> {
+                    UiProbe.unregister(root);
+                    if (onDismiss != null) {
+                        onDismiss.run();
+                    }
+                });
+            }
             return sheet;
         }
 

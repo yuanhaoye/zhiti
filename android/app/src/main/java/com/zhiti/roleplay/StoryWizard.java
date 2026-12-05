@@ -156,7 +156,9 @@ final class StoryWizard {
     void show() {
         dialog.show();
         if (dialog.getWindow() != null) {
-            dialog.setOnDismissListener(d -> { });
+            final android.view.View root = dialog.getWindow().getDecorView();
+            UiProbe.register(root);
+            dialog.setOnDismissListener(d -> UiProbe.unregister(root));
         }
         Window window = dialog.getWindow();
         if (window != null) {

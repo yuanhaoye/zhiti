@@ -37,32 +37,8 @@ final class Tts {
         return App.dir("tts");
     }
 
-    private static Boolean runtime;
-
-    /**
-     * 这个安装包有没有带 sherpa 的 JNI 运行时。
-     *
-     * <p>开源版为了控制体积不带 {@code libsherpa-onnx-jni.so}（17 MB）：入口保留，
-     * 想用语音就把这两个 .so 放进 {@code jniLibs/arm64-v8a/} 重新构建，
-     * 或者用带语音的发行包。缺库时这里一次性探明，之后所有入口都按"没有此功能"处理。
-     */
-    static boolean runtimeReady() {
-        if (runtime != null) {
-            return runtime;
-        }
-        try {
-            System.loadLibrary("sherpa-onnx-jni");
-            runtime = true;
-        } catch (Throwable error) {
-            runtime = false;
-            failed = "这个安装包没有内置语音运行时（libsherpa-onnx-jni.so）";
-        }
-        return runtime;
-    }
-
     static boolean hasModel() {
-        return runtimeReady()
-                && new File(dir(), MODEL).isFile()
+        return new File(dir(), MODEL).isFile()
                 && new File(dir(), LEXICON).isFile()
                 && new File(dir(), TOKENS).isFile();
     }
@@ -75,6 +51,80 @@ final class Tts {
         return failed == null ? "" : failed;
     }
 
+    /**
+     * 从手机的下载目录里找一个完整的模型文件夹，复制进 files/tts。
+     *
+     * <p>认的是三个文件名（model.onnx / lexicon.txt / tokens.txt），可以放在 Download 下任意子目录里，
+     * 深度最多找三层，免得把整个相册都扫一遍。
+     *
+     * @return 成功返回 null，失败返回给人看的原因
+     */
+    static String importFromDownloads() {
+        File download = new File(android.os.Environment.getExternalStorageDirectory(), "Download");
+        if (!download.isDirectory()) {
+            return "没找到下载目录";
+        }
+        File found = findModelDir(download, 0);
+        if (found == null) {
+            return "下载目录里没有找到 model.onnx / lexicon.txt / tokens.txt";
+        }
+        try {
+            File home = dir();
+            for (String name : new String[]{MODEL, LEXICON, TOKENS}) {
+                copy(new File(found, name), new File(home, name));
+            }
+            engine = null;
+            failed = null;
+            Logs.add("tts: imported model from " + found.getAbsolutePath());
+            return null;
+        } catch (Throwable error) {
+            failed = error.getMessage();
+            Logs.add("tts: import failed " + error);
+            return "复制失败：" + error.getMessage();
+        }
+    }
+
+    private static File findModelDir(File folder, int depth) {
+        if (folder == null || depth > 3) {
+            return null;
+        }
+        if (new File(folder, MODEL).isFile() && new File(folder, LEXICON).isFile()
+                && new File(folder, TOKENS).isFile()) {
+            return folder;
+        }
+        File[] children = folder.listFiles();
+        if (children == null) {
+            return null;
+        }
+        for (File child : children) {
+            if (child.isDirectory()) {
+                File hit = findModelDir(child, depth + 1);
+                if (hit != null) {
+                    return hit;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void copy(File from, File to) throws IOException {
+        java.io.InputStream in = new java.io.FileInputStream(from);
+        try {
+            java.io.OutputStream out = new java.io.FileOutputStream(to);
+            try {
+                byte[] buffer = new byte[64 * 1024];
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    out.write(buffer, 0, read);
+                }
+                out.flush();
+            } finally {
+                out.close();
+            }
+        } finally {
+            in.close();
+        }
+    }
     static final int PICK_DIR = 4110;
 
     /**

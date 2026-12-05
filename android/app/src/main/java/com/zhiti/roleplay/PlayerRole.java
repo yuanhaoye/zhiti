@@ -77,7 +77,7 @@ final class PlayerRole {
         if (!data.brief.trim().isEmpty()) {
             out.append("设定：").append(clip(data.brief, 300)).append('\n');
         }
-        out.append("这是玩家本人的设定，不是你要演的角色：不要替他/她说话，不要改他/她的名字。");
+        out.append("这是玩家本人的设定，不是你要演的角色：不要替他/她说话，不要改他/她的名字。\n");
         return out.toString();
     }
 

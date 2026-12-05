@@ -69,7 +69,7 @@ public final class Logs {
                 }
             }
         }
-        android.util.Log.i("ZHITI", stamped);
+        android.util.Log.i("DSH", stamped);
         for (Listener l : LISTENERS) {
             try {
                 l.onLog(stamped);

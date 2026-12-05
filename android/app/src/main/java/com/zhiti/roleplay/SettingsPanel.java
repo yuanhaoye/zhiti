@@ -264,6 +264,27 @@ final class SettingsPanel extends LinearLayout {
             host.startActivityForResult(intent, Tts.PICK_DIR);
         }));
 
+        card.addView(row("从下载目录导入", "在 Download 里自动找那个模型文件夹（需要「所有文件访问」）", () -> {
+            if (!android.os.Environment.isExternalStorageManager()) {
+                toast("先在下一行授「所有文件访问」权限");
+                return;
+            }
+            toast("正在找下载目录里的模型…");
+            new Thread(() -> {
+                String error = Tts.importFromDownloads();
+                host.runOnUiThread(() -> {
+                    toast(error == null ? "语音模型已导入" : error);
+                    fill();
+                });
+            }, "tts-import").start();
+        }));
+
+        if (!android.os.Environment.isExternalStorageManager()) {
+            card.addView(row("授文件权限", "打开「所有文件访问」，才能从下载目录导入", () -> {
+                ModelScanner.requestAllFiles(host);
+            }));
+        }
+
         card.addView(row("试听一句", "她开口前先让你听听声音", () -> {
             if (!Tts.hasModel()) {
                 toast("还没有语音模型：把 model.onnx、lexicon.txt、tokens.txt 放进 App 目录 files/tts/");
@@ -273,9 +294,7 @@ final class SettingsPanel extends LinearLayout {
         }));
 
         TextView tip = new TextView(host);
-        tip.setText(!Tts.runtimeReady()
-                ? "这个安装包没有内置语音运行时（libsherpa-onnx-jni.so）；想用语音，把 .so 放进 jniLibs 重新构建，或使用带语音的发行包。"
-                : Tts.hasModel()
+        tip.setText(Tts.hasModel()
                 ? "模型已就位（files/tts）。按句合成，比实时快约 2.5 倍；说话时背景音乐会压低。"
                 : "还没有语音模型：把 model.onnx、lexicon.txt、tokens.txt 放进 App 目录 files/tts/ 就能用。");
         tip.setTextSize(11);
@@ -291,14 +310,24 @@ final class SettingsPanel extends LinearLayout {
         card.setPadding(Theme.dp(host, 16), Theme.dp(host, 2),
                 Theme.dp(host, 16), Theme.dp(host, 2));
 
-        final String[] entries = new String[]{"DeepSeek 账号", "自定义 API"};
-        card.addView(new Picker(host, "对话由谁回答", entries, new String[]{null, null},
-                Backend.custom() ? 1 : 0, index -> {
-                    Backend.setMode(index == 1 ? Backend.CUSTOM : Backend.ACCOUNT);
+        boolean localOn = Backend.localAllowed();
+        final String[] entries = localOn
+                ? new String[]{"DeepSeek 账号", "自定义 API", "本地模型"}
+                : new String[]{"DeepSeek 账号", "自定义 API"};
+        final String[] smalls = localOn
+                ? new String[]{null, null, "实验性"}
+                : new String[]{null, null};
+        card.addView(new Picker(host, "对话由谁回答", entries, smalls,
+                Backend.local() ? 2 : (Backend.custom() ? 1 : 0), index -> {
+                    Backend.setMode(index == 2 ? Backend.LOCAL
+                            : (index == 1 ? Backend.CUSTOM : Backend.ACCOUNT));
                     fill();
                 }));
 
-        if (Backend.account()) {
+        if (Backend.local()) {
+            card.addView(divider());
+            card.addView(LocalModelPanel.card(host, this::fill));
+        } else if (Backend.account()) {
             String who = Account.loggedIn()
                     ? (Account.name().isEmpty() ? "已登录" : Account.name())
                     : "未登录";

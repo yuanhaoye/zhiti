@@ -187,6 +187,11 @@ final class TaleWizard {
 
     void show() {
         dialog.show();
+        if (dialog.getWindow() != null) {
+            final android.view.View root = dialog.getWindow().getDecorView();
+            UiProbe.register(root);
+            dialog.setOnDismissListener(d -> UiProbe.unregister(root));
+        }
         Window window = dialog.getWindow();
         if (window != null) {
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,

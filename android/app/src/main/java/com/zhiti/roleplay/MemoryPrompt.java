@@ -51,7 +51,7 @@ final class MemoryPrompt {
 
     /** 安静版 card()：开关和提问都从现成状态里取，调用方不用操心了。 */
     static String turnCard(Store.Conversation conversation) {
-        return card(conversation, lastQuestion(conversation), true, App.prefs().getBoolean("recall_lookup", true));
+        return card(conversation, lastQuestion(conversation), true, LocalModel.recallLookup());
     }
 
     /** L1 常量层：我在跟谁说话（档案），外加每段一行目录。 */

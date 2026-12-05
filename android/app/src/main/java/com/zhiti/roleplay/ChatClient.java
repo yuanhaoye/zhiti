@@ -81,12 +81,17 @@ final class ChatClient {
             fail(stream, problem);
             return;
         }
-        final boolean account = Backend.account();
-        final String url = account ? Account.CHAT : customUrl(Backend.baseUrl());
-        final String token = account ? Account.token() : Backend.apiKey();
-        final String model = account
-                ? App.prefs().getString("account_model", Backend.ACCOUNT_MODEL)
-                : Backend.model();
+        final boolean local = Backend.local() && !forceCloud;
+        // forceCloud 且当前档位是本地时，改走账号（登录过）或自定义接口。
+        final boolean account = !local
+                && (Backend.account() || (forceCloud && Backend.local() && Account.loggedIn()));
+        final String url = local
+                ? "http://127.0.0.1:" + LocalModel.port() + "/v1/chat/completions"
+                : (account ? Account.CHAT : customUrl(Backend.baseUrl()));
+        final String token = local ? "" : (account ? Account.token() : Backend.apiKey());
+        final String model = local
+                ? "local"
+                : (account ? App.prefs().getString("account_model", Backend.ACCOUNT_MODEL) : Backend.model());
         final JSONArray wire = new JSONArray();
         try {
             if (system != null && !system.trim().isEmpty()) {
@@ -114,8 +119,19 @@ final class ChatClient {
             try {
                 JSONObject body = new JSONObject();
                 body.put("model", model);
+                if (local) {
+                    body.put("temperature", LocalModel.temperature());
+                    // Qwen3.x 默认会先写一大段思考；关掉才拿得到正文。
+                    JSONObject kwargs = new JSONObject();
+                    kwargs.put("enable_thinking", LocalModel.thinking());
+                    body.put("chat_template_kwargs", kwargs);
+                }
                 body.put("stream", true);
-                // 不再下发 max_tokens：CSS/HTML 会被截断；生成长度交给 prompt。
+                // 云端/自定义接口不再写 max_tokens：CSS/HTML 会被截断；
+                // 生成长度交给 prompt 约束，本地模型仍用面板里的上限。
+                if (local) {
+                    body.put("max_tokens", LocalModel.maxTokens());
+                }
                 body.put("messages", wire);
                 if (account) {
                     JSONObject thinking = new JSONObject();
@@ -124,7 +140,7 @@ final class ChatClient {
                     JSONObject options = new JSONObject();
                     options.put("include_usage", true);
                     body.put("stream_options", options);
-                } else {
+                } else if (!local) {
                     // 自定义接口：火山方舟的模型默认开思考，会先写几百字再开口
                     //（实测同一句话 12.9s vs 1.9s）。其他家不认识这个字段，别乱发。
                     String base = Backend.baseUrl() == null ? "" : Backend.baseUrl();
@@ -151,7 +167,9 @@ final class ChatClient {
                 connection.setConnectTimeout(15_000);
                 connection.setReadTimeout(180_000);
                 connection.setRequestProperty("Content-Type", "application/json");
-                if (account) {
+                if (local) {
+                    // llama-server on loopback needs no credentials.
+                } else if (account) {
                     connection.setRequestProperty("x-dsh-auth-token", token == null ? "" : token);
                 } else if (token != null && token.length() > 0) {
                     connection.setRequestProperty("Authorization", "Bearer " + token);
@@ -177,6 +195,10 @@ final class ChatClient {
                         } else {
                             fail(stream, "API Key 无效或被拒绝（HTTP " + code + "）");
                         }
+                        return;
+                    }
+                    if (local && code == 503) {
+                        fail(stream, "本地模型还在加载，等十几秒再发");
                         return;
                     }
                     String shown = detail.trim().replace('\n', ' ');
@@ -252,10 +274,12 @@ final class ChatClient {
                     return;
                 }
                 String answer = display(full.toString());
-                // 账号接口会带 usage；自定义接口不报时退化成估算，界面标「估算」。
-                int in = prompt > 0 ? prompt : estimatedIn;
-                int out = completion > 0 ? completion : Tokens.estimate(answer);
-                TokenMeter.add(in, out, prompt > 0 || completion > 0);
+                if (!local) {
+                    // 账号接口会带 usage；自定义接口不报时退化成估算，界面标「估算」。
+                    int in = prompt > 0 ? prompt : estimatedIn;
+                    int out = completion > 0 ? completion : Tokens.estimate(answer);
+                    TokenMeter.add(in, out, prompt > 0 || completion > 0);
+                }
                 double rate = 0;
                 if (completion > 0 && firstAt > 0) {
                     double seconds = (System.currentTimeMillis() - firstAt) / 1000.0;

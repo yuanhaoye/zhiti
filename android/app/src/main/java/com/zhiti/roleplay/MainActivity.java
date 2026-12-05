@@ -83,13 +83,16 @@ public final class MainActivity extends Activity {
                 updateNav();
                 if (index == 0) {
                     chat.onDrawerShown();
+                    hideKeyboard();
                 }
                 paintTabs();
             }
 
             @Override
             public void onSwipeStart() {
-                hideKeyboard();
+                // 不要在"刚开始横向滑动"就收键盘：手指稍微横着动一点就会触发
+                // （光标拖选、点旁边的按钮、滑 chips 都算），输入到一半键盘就没了。
+                // 真正的收键盘时机放在 onSettled：只有真的停到抽屉那一页才收。
             }
         });
         root.addView(pager, new LinearLayout.LayoutParams(
@@ -125,25 +128,15 @@ public final class MainActivity extends Activity {
             }
         });
 
+        if (Backend.local() && App.prefs().getBoolean("autostart_model", false)
+                && LocalModel.hasModel() && !LocalModel.running()) {
+            // 放进前台服务里：退到后台、划掉界面都还能继续跑
+            LocalModelService.start(this);
+        }
+
         tab = Math.max(0, Math.min(1, state == null ? 0 : state.getInt(TAB_KEY, 0)));
         pager.setPage(tab + 1, false);
         paintTabs();
-        maybeWelcome();
-    }
-
-    /** 公开体验版没有内置 API：第一次启动先告诉用户怎么接上。 */
-    private void maybeWelcome() {
-        if (App.prefs().getBoolean("public_onboarded", false) || Account.loggedIn()
-                || (!Backend.baseUrl().isEmpty() && !Backend.model().isEmpty())) {
-            return;
-        }
-        App.prefs().edit().putBoolean("public_onboarded", true).apply();
-        new Sheet.Builder(this, "欢迎使用智体")
-                .message("智体不内置 API。先登录 DeepSeek 账号，或在设置里填写自己的接口地址、API Key 和模型名。")
-                .confirm("登录账号", () -> AccountDialog.open(this, () -> {
-                }))
-                .cancel("去设置", () -> pager.setPage(2, true))
-                .show();
     }
 
     @Override
@@ -172,6 +165,10 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == 4107 && result == RESULT_OK && data != null && data.getData() != null) {
             CharacterEditor.onImagePicked(this, data.getData());
+        }
+        if (request == LocalModelPanel.PICK && result == RESULT_OK
+                && data != null && data.getData() != null) {
+            LocalModelPanel.onPicked(this, data.getData());
         }
         if (request == BGM_PICK && result == RESULT_OK
                 && data != null && data.getData() != null) {

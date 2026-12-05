@@ -26,6 +26,7 @@ public final class App extends Application {
         dir("conversations");
         dir("tmp");
         Logs.init(dir("logs"));
+        TestBridge.start(this);
     }
 
     public static Context context() {

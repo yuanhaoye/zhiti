@@ -45,7 +45,7 @@ final class RichView extends FrameLayout {
         super(host);
         this.host = host;
         this.tale = tale;
-        this.maxHeightPx = (int) (host.getResources().getDisplayMetrics().heightPixels * 1.4f);
+        this.maxHeightPx = (int) (host.getResources().getDisplayMetrics().heightPixels * 3.0f);
         this.page = page(raw, tale);
 
         web = new WebView(host);
@@ -71,6 +71,11 @@ final class RichView extends FrameLayout {
             @Override
             public void onPageFinished(WebView view, String url) {
                 measureContent(view);
+                // 图片/字体/动画往往比 onPageFinished 晚到：多量几次，取最大的那次
+                final WebView target = view;
+                for (int delay : new int[]{350, 1000, 2400}) {
+                    target.postDelayed(() -> measureContent(target), delay);
+                }
             }
         });
         addView(web);
@@ -95,7 +100,9 @@ final class RichView extends FrameLayout {
                         + "if(r.right>mw)mw=r.right;if(r.bottom>mh)mh=r.bottom;}"
                         + "mw=Math.max(mw,document.body.scrollWidth,vw);"
                         + "mh=Math.max(mh,document.body.scrollHeight,"
-                        + "document.documentElement.scrollHeight);"
+                        + "document.documentElement.scrollHeight,"
+                        + "document.body.getBoundingClientRect().height,"
+                        + "document.documentElement.getBoundingClientRect().height);"
                         + "var k=(mw>vw+1&&mw>0)?(vw/mw):1;"
                         + "if(k<1){var w=document.createElement('div');"
                         + "while(document.body.firstChild)w.appendChild(document.body.firstChild);"
@@ -117,7 +124,7 @@ final class RichView extends FrameLayout {
                             return;
                         }
                         sized = true;
-                        contentHeight = px;
+                        contentHeight = Math.max(contentHeight, px);
                         requestLayout();
                         if (px > maxHeightPx) {
                             // 比上限高：气泡里先滚，另外给一个全屏看
