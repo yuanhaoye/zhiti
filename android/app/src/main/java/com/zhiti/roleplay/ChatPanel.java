@@ -1873,13 +1873,22 @@ final class ChatPanel extends FrameLayout {
      * <p>这里只负责"现在滚一下"，<b>不代表一定滚到位</b>：内容刚重建、还没走完布局时，
      * 拿到的是旧高度，滚到的"底部"其实是重建前的位置——正好停在用户自己那句话上。
      * 真正的兜底在 {@code bubbles} 的布局监听里：布局一变高、且我们还想贴底，就再滚一次。</p>
+     *
+     * <p>不能再用 {@code fullScroll(View.FOCUS_DOWN)}：它内部会把焦点交给最底部的可聚焦控件。
+     * 键盘一弹出，可见高度变化触发布局监听 → 这里滚一下 → 顺手把输入框的焦点抢走，
+     * 表现就是"点一下输入框，键盘出来了却打不了字，要再点一下"。所以自己算位置滚，
+     * 全程不碰焦点。</p>
      */
     private void jumpToEnd() {
-        selfScroll = true;
-        try {
-            scroller.fullScroll(View.FOCUS_DOWN);
-        } finally {
-            selfScroll = false;
+        int visible = scroller.getHeight() - scroller.getPaddingTop() - scroller.getPaddingBottom();
+        int target = Math.max(0, bubbles.getHeight() - visible);
+        if (scroller.getScrollY() != target) {
+            selfScroll = true;
+            try {
+                scroller.scrollTo(0, target);
+            } finally {
+                selfScroll = false;
+            }
         }
         scroller.post(this::updateJump);
     }
